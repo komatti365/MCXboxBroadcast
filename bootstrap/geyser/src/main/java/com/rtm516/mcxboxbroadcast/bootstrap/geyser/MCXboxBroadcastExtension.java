@@ -12,7 +12,6 @@ import com.rtm516.mcxboxbroadcast.core.notifications.SlackNotificationManager;
 import com.rtm516.mcxboxbroadcast.core.exceptions.SessionCreationException;
 import com.rtm516.mcxboxbroadcast.core.exceptions.SessionUpdateException;
 import com.rtm516.mcxboxbroadcast.core.storage.FileStorageManager;
-import org.cloudburstmc.netty.util.nethernet.NetherNetLogging;
 import org.geysermc.event.subscribe.Subscribe;
 import org.geysermc.geyser.GeyserImpl;
 import org.geysermc.geyser.api.command.Command;
@@ -25,11 +24,6 @@ import org.geysermc.geyser.api.extension.Extension;
 
 import java.io.File;
 import java.io.IOException;
-import java.net.InetAddress;
-import java.net.URI;
-import java.net.http.HttpClient;
-import java.net.http.HttpRequest;
-import java.net.http.HttpResponse;
 import java.util.concurrent.TimeUnit;
 
 public class MCXboxBroadcastExtension implements Extension {
@@ -121,7 +115,7 @@ public class MCXboxBroadcastExtension implements Extension {
 
         // Create a new session manager, but reuse the notification manager as config hasn't been reloaded
         sessionManager = new SessionManager(new FileStorageManager(this.dataFolder().toString(), this.dataFolder().resolve("screenshot.jpg").toString()), notificationManager, logger);
-        sessionManager.setNetherNetPortRange(config.session().icePortRange().min(), config.session().icePortRange().max());
+        sessionManager.setSessionConfig(config.session());
 
         // Pull onto another thread so we don't hang the main thread
         sessionManager.scheduledThread().execute(this::createSession);
@@ -152,41 +146,28 @@ public class MCXboxBroadcastExtension implements Extension {
             this.disable();
             return;
         }
-        
-        NetherNetLogging.setNativeLogLevel(this.logger().isDebug() ? "DEBUG" : "WARN");
 
         // TODO Support multiple notification types
         notificationManager = new SlackNotificationManager(logger, config.notifications());
 
         // Create the session manager
         sessionManager = new SessionManager(new FileStorageManager(this.dataFolder().toString(), this.dataFolder().resolve("screenshot.jpg").toString()), notificationManager, logger);
-        sessionManager.setNetherNetPortRange(config.session().icePortRange().min(), config.session().icePortRange().max());
+        sessionManager.setSessionConfig(config.session());
 
         // Pull onto another thread so we don't hang the main thread
         sessionManager.scheduledThread().execute(() -> {
-            // Get the ip to broadcast
+            // Get the server address to relay joins to
             String ip = config.session().remoteAddress();
             if (ip.equals("auto")) {
                 ip = this.geyserApi().bedrockListener().address();
 
-                try {
-                    InetAddress address = InetAddress.getByName(ip);
-
-                    // Get the public IP if the config ip is a non-public address
-                    if (address.isSiteLocalAddress() || address.isAnyLocalAddress() || address.isLoopbackAddress()) {
-                        HttpRequest ipRequest = HttpRequest.newBuilder()
-                            .uri(URI.create("https://ipv4.icanhazip.com"))
-                            .GET()
-                            .build();
-
-                        ip = HttpClient.newHttpClient().send(ipRequest, HttpResponse.BodyHandlers.ofString()).body().trim();
-                    }
-                } catch (IOException | InterruptedException e) {
-                    // Silently ignore
+                // We can't connect to a wildcard address, so use the local one
+                if (ip.isEmpty() || ip.equals("0.0.0.0") || ip.equals("::")) {
+                    ip = "127.0.0.1";
                 }
             }
 
-            // Get the port to broadcast
+            // Get the server port to relay joins to
             int port = this.geyserApi().bedrockListener().port();
             if (!config.session().remotePort().equals("auto")) {
                 port = Integer.parseInt(config.session().remotePort());
@@ -222,16 +203,10 @@ public class MCXboxBroadcastExtension implements Extension {
             return;
         }
 
-        // Fallback to the gamertag if the host name is empty
-        String hostName = event.secondaryMotd();
-        if (hostName == null || hostName.isEmpty()) {
-            hostName = sessionManager.getGamertag();
-        }
-
         // Allows support for motd and player count passthrough
-        sessionInfo.setHostName(hostName);
+        sessionInfo.setHostName(event.secondaryMotd());
         sessionInfo.setWorldName(event.primaryMotd());
-        
+
         sessionInfo.setPlayers(event.playerCount());
         sessionInfo.setMaxPlayers(event.maxPlayerCount());
 

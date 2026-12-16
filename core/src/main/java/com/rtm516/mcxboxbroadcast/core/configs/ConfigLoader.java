@@ -1,6 +1,7 @@
 package com.rtm516.mcxboxbroadcast.core.configs;
 
 import org.spongepowered.configurate.CommentedConfigurationNode;
+import org.spongepowered.configurate.ConfigurationNode;
 import org.spongepowered.configurate.ConfigurateException;
 import org.spongepowered.configurate.interfaces.InterfaceDefaultOptions;
 import org.spongepowered.configurate.objectmapping.meta.Processor;
@@ -13,6 +14,7 @@ import java.io.File;
 import java.util.Arrays;
 
 import static org.spongepowered.configurate.NodePath.path;
+import static org.spongepowered.configurate.transformation.TransformAction.remove;
 import static org.spongepowered.configurate.transformation.TransformAction.rename;
 
 public class ConfigLoader {
@@ -36,6 +38,35 @@ public class ConfigLoader {
 
             .build())
         .addVersion(3, ConfigurationTransformation.empty())
+        .addVersion(4, ConfigurationTransformation.empty())
+        .addVersion(5, ConfigurationTransformation.builder()
+            .addAction(path("friend-sync", "auto-follow"), rename("auto-friend"))
+            .addAction(path("friend-sync", "auto-unfollow"), remove())
+            .build())
+        .addVersion(6, ConfigurationTransformation.builder()
+            .addAction(path("session", "ice-port-range"), remove())
+            .build())
+        .addVersion(7, ConfigurationTransformation.builder()
+            .addAction(path("session"), (path, value) -> {
+                ConfigurationNode sessionInfo = value.node("session-info");
+                if (sessionInfo.hasChild("ip")) {
+                    // Standalone, the server address moved out of session-info
+                    value.node("remote-address").set(sessionInfo.node("ip").raw());
+                    value.node("remote-port").set(sessionInfo.node("port").raw());
+                    sessionInfo.removeChild("ip");
+                    sessionInfo.removeChild("port");
+                } else {
+                    // Extension, these were the public address to broadcast so reset them to auto
+                    value.removeChild("remote-address");
+                    value.removeChild("remote-port");
+                }
+                return null;
+            })
+            .build())
+        .addVersion(8, ConfigurationTransformation.empty())
+        .addVersion(9, ConfigurationTransformation.builder()
+            .addAction(path("session", "web-query-fallback"), remove())
+            .build())
         .build();
 
     public static CoreConfig loadConfig(File configFile, String platformName) throws ConfigurateException {
@@ -50,15 +81,26 @@ public class ConfigLoader {
 
         CoreConfig config = node.get(CoreConfig.class);
 
-        // Keep ordering
-        CommentedConfigurationNode newRoot = CommentedConfigurationNode.root(loader.defaultOptions());
-        newRoot.set(config);
-
         if (originallyEmpty || currentVersion != newVersion) {
+            // Keep ordering
+            CommentedConfigurationNode newRoot = CommentedConfigurationNode.root(loader.defaultOptions());
+            newRoot.set(config);
+
             loader.save(newRoot);
         }
 
-        return config;
+        // Pull in system properties that override the config
+        applyProperty(node, "mcxboxbroadcast.remote.address", "session", "remote-address");
+        applyProperty(node, "mcxboxbroadcast.remote.port", "session", "remote-port");
+
+        return node.get(CoreConfig.class);
+    }
+
+    private static void applyProperty(ConfigurationNode node, String property, Object... path) throws ConfigurateException {
+        String value = System.getProperty(property, "");
+        if (!value.isEmpty()) {
+            node.node(path).set(value);
+        }
     }
 
     private static YamlConfigurationLoader createLoader(File configFile, String platformName) {
